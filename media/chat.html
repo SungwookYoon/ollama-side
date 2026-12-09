@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src __SOURCE__; script-src __SOURCE__;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="__CSS__" rel="stylesheet">
+<title>Ollama Side</title>
+</head>
+<body>
+<div id="banner" hidden></div>
+<main id="scroll">
+  <section id="empty">
+    <div class="mark" aria-hidden="true">❯_</div>
+    <h1>무엇을 도와드릴까요?</h1>
+    <p class="lead">이 컴퓨터의 Ollama 모델이 파일을 읽고, 고치고, 명령을 실행합니다. 편집과 명령은 실행 전에 확인을 받습니다.</p>
+    <h2>코딩</h2>
+    <div class="suggestions">
+      <button type="button" class="suggest" data-text="이 프로젝트가 무엇을 하는지, 구조가 어떻게 되어 있는지 설명해 줘">프로젝트 구조 설명</button>
+      <button type="button" class="suggest" data-text="/review ">변경 사항 리뷰</button>
+      <button type="button" class="suggest" data-text="/fix ">오류 고치기</button>
+      <button type="button" class="suggest" data-text="/test ">테스트 작성</button>
+    </div>
+    <h2>글쓰기</h2>
+    <div class="suggestions">
+      <button type="button" class="suggest" data-text="/draft ">초안 쓰기</button>
+      <button type="button" class="suggest" data-text="/polish ">글 다듬기</button>
+      <button type="button" class="suggest" data-text="/summarize ">문서 요약</button>
+      <button type="button" class="suggest" data-text="/translate ">번역</button>
+    </div>
+    <p class="hint"><kbd>@</kbd> 파일 첨부 · <kbd>/</kbd> 명령 · <kbd>Shift</kbd>+<kbd>Tab</kbd> 권한 모드 전환</p>
+  </section>
+  <div id="thread"></div>
+</main>
+<footer>
+  <section id="todos" hidden>
+    <button type="button" id="todosHead" aria-expanded="true"></button>
+    <ol id="todosList"></ol>
+  </section>
+  <div id="status" role="status" hidden><i class="spinner" aria-hidden="true"></i><span id="statusText"></span></div>
+  <form id="composer">
+    <div id="popup" role="listbox" hidden></div>
+    <div id="chips"><button type="button" id="context" aria-pressed="true" hidden></button></div>
+    <textarea id="prompt" aria-label="요청" rows="1" placeholder="무엇이든 요청하세요  ·  @ 파일  ·  / 명령"></textarea>
+    <div class="row">
+      <button type="button" id="mode" class="pill"></button>
+      <select id="model" aria-label="모델" title="모델"></select>
+      <button type="button" id="think" class="pill" aria-pressed="true" title="답하기 전에 추론 과정을 거칩니다" hidden>생각</button>
+      <span class="grow"></span>
+      <span id="usage" hidden></span>
+      <button type="submit" id="send" aria-label="전송" title="전송 (Enter)"></button>
+    </div>
+  </form>
+</footer>
+<script src="__JS__"></script>
+</body>
+</html>

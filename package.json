@@ -1,0 +1,259 @@
+{
+  "name": "ollama-side",
+  "displayName": "Ollama Side",
+  "description": "로컬 Ollama 모델(qwen3.6 등)로 코딩과 글쓰기를 돕는 사이드바 에이전트 — 파일 읽기·편집, 명령 실행, 권한 확인",
+  "version": "0.2.0",
+  "publisher": "ollama-side-local",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SungwookYoon/ollama-side.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SungwookYoon/ollama-side/issues"
+  },
+  "homepage": "https://github.com/SungwookYoon/ollama-side#readme",
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
+  "categories": [
+    "AI",
+    "Chat",
+    "Machine Learning",
+    "Other"
+  ],
+  "keywords": [
+    "ollama",
+    "qwen",
+    "local",
+    "agent",
+    "chat",
+    "coding",
+    "writing",
+    "korean"
+  ],
+  "icon": "media/icon.png",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "신뢰하지 않는 작업 폴더에서는 파일 읽기만 가능하며 편집과 명령 실행은 꺼집니다."
+    }
+  },
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ollamaSide.open",
+        "title": "Ollama Side: 채팅 열기"
+      },
+      {
+        "command": "ollamaSide.newChat",
+        "title": "Ollama Side: 새 대화",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ollamaSide.history",
+        "title": "Ollama Side: 이전 대화",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ollamaSide.selectModel",
+        "title": "Ollama Side: 모델 선택"
+      },
+      {
+        "command": "ollamaSide.settings",
+        "title": "Ollama Side: 설정 열기",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "ollamaSide.stop",
+        "title": "Ollama Side: 생성 중지"
+      },
+      {
+        "command": "ollamaSide.addSelection",
+        "title": "Ollama Side: 선택 영역을 대화에 추가"
+      },
+      {
+        "command": "ollamaSide.explainSelection",
+        "title": "Ollama Side: 선택한 코드 설명"
+      },
+      {
+        "command": "ollamaSide.fixSelection",
+        "title": "Ollama Side: 선택한 코드 수정"
+      },
+      {
+        "command": "ollamaSide.polishSelection",
+        "title": "Ollama Side: 선택한 글 다듬기"
+      }
+    ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "ollamaSide",
+          "title": "Ollama Side",
+          "icon": "media/mark.svg"
+        }
+      ]
+    },
+    "views": {
+      "ollamaSide": [
+        {
+          "id": "ollamaSide.chat",
+          "name": "Ollama Side",
+          "type": "webview"
+        }
+      ]
+    },
+    "submenus": [
+      {
+        "id": "ollamaSide.editorMenu",
+        "label": "Ollama Side"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ollamaSide.newChat",
+          "when": "view == ollamaSide.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ollamaSide.history",
+          "when": "view == ollamaSide.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ollamaSide.settings",
+          "when": "view == ollamaSide.chat",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "submenu": "ollamaSide.editorMenu",
+          "group": "1_modification@90"
+        }
+      ],
+      "ollamaSide.editorMenu": [
+        {
+          "command": "ollamaSide.addSelection",
+          "group": "1_context@1"
+        },
+        {
+          "command": "ollamaSide.explainSelection",
+          "when": "editorHasSelection",
+          "group": "2_actions@1"
+        },
+        {
+          "command": "ollamaSide.fixSelection",
+          "when": "editorHasSelection",
+          "group": "2_actions@2"
+        },
+        {
+          "command": "ollamaSide.polishSelection",
+          "when": "editorHasSelection",
+          "group": "2_actions@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ollamaSide.explainSelection",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "ollamaSide.fixSelection",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "ollamaSide.polishSelection",
+          "when": "editorHasSelection"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ollama Side",
+      "properties": {
+        "ollamaSide.apiBase": {
+          "type": "string",
+          "default": "http://127.0.0.1:11434",
+          "description": "Ollama 서버 주소. 확장이 실행되는 컴퓨터(원격 접속 시 원격 호스트) 기준입니다."
+        },
+        "ollamaSide.model": {
+          "type": "string",
+          "default": "qwen3.6:35b",
+          "description": "기본 모델 이름. 설치되어 있지 않으면 설치된 모델 중 도구 호출을 지원하는 모델을 대신 고릅니다."
+        },
+        "ollamaSide.contextLength": {
+          "type": "integer",
+          "default": 32768,
+          "minimum": 4096,
+          "description": "요청마다 Ollama에 전달하는 컨텍스트 길이(num_ctx, 토큰). 모델의 최대 길이를 넘으면 모델 한도로 맞춥니다."
+        },
+        "ollamaSide.batchSize": {
+          "type": "integer",
+          "default": 512,
+          "minimum": 32,
+          "maximum": 2048,
+          "description": "프롬프트를 처리하는 배치 크기(num_batch). 긴 요청에서 Ollama가 'CUDA error'로 멈추면 256으로 낮추세요. Ollama 0.32의 기본값(1024)은 qwen3.6:35b에서 그 오류를 일으키는 것이 확인되어 512를 기본으로 씁니다."
+        },
+        "ollamaSide.thinking": {
+          "type": "boolean",
+          "default": true,
+          "description": "생각(thinking)을 지원하는 모델에서 답하기 전에 추론 과정을 거치게 합니다."
+        },
+        "ollamaSide.permissionMode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "acceptEdits",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "파일 편집과 명령 실행 전에 매번 확인합니다.",
+            "파일 편집은 자동으로 적용하고 명령 실행만 확인합니다.",
+            "읽기 전용으로 조사하고 계획만 제시합니다."
+          ],
+          "default": "ask",
+          "description": "새 창에서 시작할 때의 권한 모드."
+        },
+        "ollamaSide.maxTurns": {
+          "type": "integer",
+          "default": 40,
+          "minimum": 1,
+          "description": "요청 하나에서 모델이 도구를 이어서 호출할 수 있는 최대 횟수."
+        },
+        "ollamaSide.commandTimeout": {
+          "type": "integer",
+          "default": 120,
+          "minimum": 5,
+          "maximum": 600,
+          "description": "명령 실행 기본 제한 시간(초)."
+        },
+        "ollamaSide.keepAlive": {
+          "type": "string",
+          "default": "10m",
+          "description": "마지막 요청 뒤 모델을 메모리에 유지하는 시간(Ollama keep_alive 형식, 예: 10m, 1h)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node test/tools.test.js && node test/ollama.test.js",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package --no-dependencies",
+    "publish": "vsce publish --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.106.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.6.0"
+  }
+}
