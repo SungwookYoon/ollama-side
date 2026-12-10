@@ -1,0 +1,37 @@
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Check tag matches package.json version
+        if: github.ref_type == 'tag'
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package.json $v"; exit 1; }
+      - run: npx vsce package --no-dependencies --out extension.vsix
+      - name: Publish to VS Code Marketplace
+        run: npx vsce publish --oidc --skip-duplicate --packagePath extension.vsix
+      - name: Attach VSIX to GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          cp extension.vsix "ollama-side-$v.vsix"
+          gh release create "$GITHUB_REF_NAME" "ollama-side-$v.vsix" --title "$GITHUB_REF_NAME" --notes "VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=gdiaxhub.ollama-side" || gh release upload "$GITHUB_REF_NAME" "ollama-side-$v.vsix" --clobber
