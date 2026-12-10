@@ -15,6 +15,9 @@ export interface PromptContext {
   hasTools: boolean;
   readOnly: boolean;
   instructions?: { file: string; text: string };
+  /** 모델이 저장해 둔 프로젝트 메모리 */
+  memory?: string;
+  memoryFile?: string;
 }
 
 export function systemPrompt(ctx: PromptContext): string {
@@ -41,6 +44,7 @@ export function systemPrompt(ctx: PromptContext): string {
         '- After changing code, check it when you can: run the project\'s tests or build with run_command, or call diagnostics.',
         '- When asked to review code or find bugs, look for the project\'s tests (package.json scripts, tests/ folders) and run them early when commands are available; use failures as leads, and say in the answer what you ran and what happened. Report only problems you can point to in the code; label guesses as guesses.',
         '- For work with three or more steps, keep a task list with todo_write and update it as you go.',
+        '- Check the project memory below before exploring, and save durable discoveries with the memory tool as soon as you learn them (how to run tests, where the real code is, a path that does not exist, a convention). Never save task progress or secrets.',
         '- The user approves edits and commands. If they decline one, stop and ask how they want to proceed.',
         '- Keep going until the request is fully handled, then finish with a short summary of what you did and anything the user should check. Do not call tools after the work is done.'
       ].join('\n')
@@ -87,6 +91,12 @@ export function systemPrompt(ctx: PromptContext): string {
   ];
   parts.push(env.join('\n'));
 
+  if (ctx.memory) {
+    parts.push(
+      `# Project memory (${ctx.memoryFile ?? 'memory'})\nFacts saved in earlier conversations about this workspace. Trust them unless the files show otherwise; fix wrong entries with the memory tool.\n\n${ctx.memory}`
+    );
+  }
+
   if (ctx.instructions) {
     parts.push(`# Project instructions (${ctx.instructions.file})\nThe user keeps these notes for you in the workspace. Follow them.\n\n${ctx.instructions.text}`);
   }
@@ -112,6 +122,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'compact', hint: '지금까지의 대화를 요약해 컨텍스트 확보', kind: 'action' },
   { name: 'model', hint: '모델 선택', kind: 'action' },
   { name: 'history', hint: '이전 대화 열기', kind: 'action' },
+  { name: 'memory', hint: '프로젝트 메모리(.ollama-side/memory.md) 열기', kind: 'action' },
   { name: 'settings', hint: '설정 열기', kind: 'action' },
   {
     name: 'init',
@@ -185,6 +196,12 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     argument: '번역할 글(@파일 또는 선택 영역)'
   }
 ];
+
+export const MEMORY_PROMPT =
+  'Before we finish: list facts from this conversation worth saving to the project memory file, so a future conversation in this workspace starts faster. ' +
+  'Good facts: exact commands to build, test or run; where the real source code lives; important paths that do NOT exist; what the main modules do; conventions; pitfalls you hit. ' +
+  'Only facts you verified in this conversation that will stay true. Do not include task progress, bugs or findings that may get fixed, guesses, secrets, or anything already in the current memory below. ' +
+  'Write each fact as one short line starting with "- ", in the language the user writes in, at most 8 lines. If nothing is worth saving, reply exactly NONE. Do not call tools.';
 
 export const SUMMARY_PROMPT =
   'You are compacting a conversation between a user and an AI assistant so the assistant can continue the work with less context. ' +

@@ -860,7 +860,109 @@ const todoWrite: ToolSpec = {
   }
 };
 
-export const TOOLS: ToolSpec[] = [readFile, listDir, glob, grep, editFile, writeFile, runCommand, diagnostics, todoWrite];
+// ───────────────────────── 프로젝트 메모리 ─────────────────────────
+
+/** 작업 폴더 안에서 모델이 쓰는 기억 파일. 세션을 시작할 때 시스템 프롬프트에 들어간다. */
+export const MEMORY_FILE = '.ollama-side/memory.md';
+export const MEMORY_LIMIT = 6000;
+const MEMORY_HEADER =
+  '# Ollama Side 프로젝트 메모리\n\n' +
+  'Ollama Side가 이 프로젝트에서 작업하며 알게 된 사실입니다. 새 대화를 시작할 때 모델에게 전달됩니다. 직접 고치거나 지워도 됩니다.\n\n';
+
+export async function loadMemory(root: string | undefined): Promise<string | undefined> {
+  if (!root) return undefined;
+  const abs = path.join(root, MEMORY_FILE);
+  try {
+    const content = (await currentText(abs))?.trim();
+    if (!content) return undefined;
+    return content.length > MEMORY_LIMIT * 1.5 ? content.slice(0, MEMORY_LIMIT * 1.5) + '\n… (잘림)' : content;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 메모리에 줄을 더한다(이미 있는 줄은 건너뜀). 상한을 넘으면 ToolError. 더한 줄 수를 돌려준다. */
+export async function appendMemory(root: string, value: string): Promise<{ added: number; size: number }> {
+  const abs = path.join(root, MEMORY_FILE);
+  const before = (await currentText(abs)) ?? '';
+  const lines = [
+    ...new Set(
+      value
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => (/^([-*#]|\d+\.)\s/.test(l) ? l : `- ${l}`))
+    )
+  ].filter((l) => !before.includes(l));
+  const size = (b: string) => (b.startsWith(MEMORY_HEADER) ? b.length - MEMORY_HEADER.length : b.length);
+  if (!lines.length) return { added: 0, size: size(before) };
+  const after = (before.trim() ? before.trimEnd() + '\n' : MEMORY_HEADER) + lines.join('\n') + '\n';
+  if (size(after) > MEMORY_LIMIT) {
+    throw new ToolError(`메모리가 상한(${MEMORY_LIMIT}자)을 넘습니다. replace로 겹치거나 오래된 항목을 줄이거나 합친 뒤 다시 저장하세요.`);
+  }
+  await writeText(abs, after);
+  return { added: lines.length, size: size(after) };
+}
+
+const memory: ToolSpec = {
+  name: 'memory',
+  kind: 'meta',
+  description:
+    `Save durable facts about this project to ${MEMORY_FILE}, which is given to you at the start of every future conversation. ` +
+    'Save what would save time next session: where the code lives, how to build/test/run, architecture, conventions, and pitfalls you hit (for example a folder that does not exist). ' +
+    'One short line per fact. Do not save task progress, guesses, secrets, or anything already in memory. ' +
+    'action "add" appends text; "replace" swaps old_text for text (empty text deletes it). Use replace to fix wrong or outdated entries.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['add', 'replace'] },
+      text: { type: 'string', description: 'Fact(s) to add, one per line; or the replacement text' },
+      old_text: { type: 'string', description: 'For replace: the exact existing text to change' }
+    },
+    required: ['action']
+  },
+  async prepare(args, env) {
+    const root = env.roots[0];
+    if (!root) throw new ToolError('열린 작업 폴더가 없어 메모리를 저장할 수 없습니다.');
+    const abs = path.join(root, MEMORY_FILE);
+    const action = text(args.action) || 'add';
+    const value = text(args.text).trim();
+    const old = text(args.old_text).trim();
+    if (action === 'add' && !value) throw new ToolError('저장할 text가 필요합니다.');
+    if (action === 'replace' && !old) throw new ToolError('replace에는 old_text가 필요합니다.');
+    if (action !== 'add' && action !== 'replace') throw new ToolError('action은 add 또는 replace입니다.');
+    return {
+      verb: '기억',
+      target: MEMORY_FILE,
+      permission: 'none',
+      async run() {
+        if (action === 'add') {
+          const { added, size } = await appendMemory(root, value);
+          if (!added) return { output: '이미 메모리에 있는 내용입니다.', summary: '이미 있음' };
+          return { output: `${MEMORY_FILE}에 저장했습니다(${size}/${MEMORY_LIMIT}자). 다음 대화부터 시작할 때 전달됩니다.`, summary: '추가' };
+        }
+        const before = (await currentText(abs)) ?? '';
+        const count = before.split(old).length - 1;
+        if (count === 0) throw new ToolError('old_text를 메모리에서 찾지 못했습니다. 메모리 내용을 그대로 복사하세요.');
+        if (count > 1) throw new ToolError(`old_text가 ${count}곳에 있습니다. 더 길게 지정하세요.`);
+        const after = before.replace(old, value).replace(/\n{3,}/g, '\n\n');
+        const body = after.startsWith(MEMORY_HEADER) ? after.length - MEMORY_HEADER.length : after.length;
+        if (body > MEMORY_LIMIT) {
+          throw new ToolError(
+            `메모리가 상한(${MEMORY_LIMIT}자)을 넘습니다. replace로 겹치거나 오래된 항목을 줄이거나 합친 뒤 다시 저장하세요.`
+          );
+        }
+        await writeText(abs, after);
+        return {
+          output: `${MEMORY_FILE}에 저장했습니다(${body}/${MEMORY_LIMIT}자). 다음 대화부터 시작할 때 전달됩니다.`,
+          summary: value ? '수정' : '삭제'
+        };
+      }
+    };
+  }
+};
+
+export const TOOLS: ToolSpec[] = [readFile, listDir, glob, grep, editFile, writeFile, runCommand, diagnostics, todoWrite, memory];
 
 /** 권한 모드에 따라 모델에게 제공할 도구. 계획 모드에서는 읽기 도구만 준다. */
 export function toolsFor(planOnly: boolean): ToolSpec[] {

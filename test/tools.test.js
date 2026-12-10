@@ -26,6 +26,15 @@ const OUT=path.join(__dirname,'..','out')+path.sep; const t=require(OUT+'tools.j
   p=await prep('write_file',{path:'deep/dir/b.md',content:'# hi\n'}); assert.equal(p.verb,'새 파일'); r=await p.run(); assert.ok(fs.existsSync(path.join(ws,'deep/dir/b.md'))); await t.revertChange(r.change); assert.ok(!fs.existsSync(path.join(ws,'deep/dir/b.md'))); ok('write_file: unread overwrite refused, create + revert deletes');
   fs.writeFileSync(path.join(ws,'crlf.txt'),'a\r\nb\r\n'); p=await prep('edit_file',{path:'crlf.txt',old_string:'a\nb',new_string:'a\nB'}); await p.run(); assert.equal(fs.readFileSync(path.join(ws,'crlf.txt'),'utf8'),'a\r\nB\r\n'); ok('CRLF preserved');
   fs.writeFileSync(path.join(ws,'bin.dat'),Buffer.from([1,0,2,0])); await fails((await prep('read_file',{path:'bin.dat'})).run(),/바이너리/); await fails((await prep('read_file',{path:'nope'})).run(),/없습니다/); await fails((await prep('read_file',{path:'gone/nope.txt'})).run(),/가장 가까운 폴더[^\n]*a\.txt/); await fails((await prep('list_dir',{path:'gone/deeper'})).run(),/폴더가 없습니다[^]*가장 가까운 폴더[^\n]*a\.txt/); ok('binary / missing file errors (with nearby folder hint)');
+  { const mem=path.join(ws,'.ollama-side','memory.md'); let r=await (await prep('memory',{action:'add',text:'Tests: npm test\n- Code lives in studio/dist'})).run();
+    let m=fs.readFileSync(mem,'utf8'); assert.match(m,/^# Ollama Side 프로젝트 메모리/); assert.match(m,/^- Tests: npm test$/m); assert.match(m,/^- Code lives in studio\/dist$/m); assert.match(r.output,/저장했습니다/);
+    r=await (await prep('memory',{action:'add',text:'Tests: npm test'})).run(); assert.match(r.output,/이미/);
+    await (await prep('memory',{action:'replace',old_text:'npm test',text:'npm run test:all'})).run(); assert.match(fs.readFileSync(mem,'utf8'),/- Tests: npm run test:all/);
+    await (await prep('memory',{action:'replace',old_text:'- Code lives in studio/dist',text:''})).run(); assert.ok(!fs.readFileSync(mem,'utf8').includes('studio/dist'));
+    await fails((await prep('memory',{action:'replace',old_text:'nothing here',text:'x'})).run(),/찾지 못했습니다/);
+    await fails((await prep('memory',{action:'add',text:'x'.repeat(7000)})).run(),/상한/);
+    const {loadMemory}=require(OUT+'tools.js'); assert.match(await loadMemory(ws),/npm run test:all/); assert.equal(await loadMemory(path.join(ws,'none')),undefined);
+    ok('project memory: add, dedupe, replace, delete, limit, load'); }
   // 명령
   const key=t.commandKey; assert.equal(key('npm test -- --x'),'npm test'); assert.equal(key('git status'),'git status'); assert.equal(key('ls -la'),'ls'); assert.equal(key('python3 calc.py'),'python3 calc.py');
   for (const c of ['rm -rf x','sudo ls','ls; rm x','ls && rm x','cat a | sh','echo $(id)','echo `id`','ls > f','FOO=1 ls','python3 -c "x"','python3','curl x','git','ls\nrm x']) assert.equal(key(c),undefined,c); ok('always-allow keys exclude compound/dangerous commands');

@@ -6,7 +6,7 @@ import { Agent, AgentHost, AgentSettings, Decision, estimateTokens, newSession, 
 import { ModelInfo, Ollama } from './ollama';
 import { Mode, MODE_LABEL, SLASH_COMMANDS } from './prompt';
 import { SessionStore } from './sessions';
-import { EXCLUDE, readText, resolvePath } from './tools';
+import { EXCLUDE, MEMORY_FILE, readText, resolvePath } from './tools';
 
 const DIFF_SCHEME = 'ollama-side-diff';
 const MODES: Mode[] = ['ask', 'acceptEdits', 'plan'];
@@ -27,6 +27,8 @@ function config() {
     model: (c.get<string>('model') || 'qwen3.6:35b').trim(),
     contextLength: Math.max(4096, c.get<number>('contextLength', 32768)),
     batchSize: Math.min(2048, Math.max(32, c.get<number>('batchSize', 512))),
+    modelOptions: c.get<Record<string, unknown>>('modelOptions', {}) ?? {},
+    autoMemory: c.get<boolean>('autoMemory', true),
     thinking: c.get<boolean>('thinking', true),
     mode: (MODES.includes(mode as Mode) ? mode : 'ask') as Mode,
     maxTurns: Math.max(1, c.get<number>('maxTurns', 40)),
@@ -60,6 +62,19 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
   private readonly waiting = new Map<string, (decision: Decision) => void>();
   private fileCache?: { at: number; files: string[] };
   private saveTimer?: NodeJS.Timeout;
+
+  /** 프로젝트 메모리 파일을 연다. 없으면 안내한다. */
+  async openMemory(): Promise<void> {
+    const root = this.roots()[0];
+    if (!root) return void vscode.window.showInformationMessage('열린 작업 폴더가 없습니다.');
+    const abs = path.join(root, MEMORY_FILE);
+    if (!fs.existsSync(abs)) {
+      return void vscode.window.showInformationMessage(
+        `아직 저장된 프로젝트 메모리가 없습니다. 모델이 작업하며 알게 된 사실을 ${MEMORY_FILE}에 저장하면 다음 대화부터 사용합니다.`
+      );
+    }
+    await vscode.window.showTextDocument(vscode.Uri.file(abs), { preview: false });
+  }
 
   openSettings(): void {
     void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${this.context.extension.id}`);
@@ -151,6 +166,8 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
       contextLimit: this.contextLimit(),
       modelMaxContext: info?.contextLength,
       batch: c.batchSize,
+      modelOptions: c.modelOptions,
+      autoMemory: c.autoMemory,
       think: this.thinking,
       mode: this.mode,
       restricted: !vscode.workspace.isTrusted,
@@ -425,6 +442,8 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
         return this.newChat();
       case 'history':
         return this.showHistory();
+      case 'memory':
+        return this.openMemory();
       case 'model':
         return this.selectModel();
       case 'settings':

@@ -44,6 +44,19 @@ export interface ChatResult {
 
 export class OllamaError extends Error {}
 
+/** 프롬프트가 컨텍스트 길이를 넘었다(truncate:false일 때). tokens는 서버가 센 실제 프롬프트 토큰 수. */
+export class ContextOverflowError extends OllamaError {
+  constructor(message: string, readonly tokens?: number) {
+    super(message);
+  }
+}
+
+export function overflowOf(message: string): ContextOverflowError | undefined {
+  if (!/exceeds the available context size|exceed_context_size/i.test(message)) return undefined;
+  const m = /request \((\d+) tokens\)/.exec(message) ?? /n_prompt_tokens\\?"?:\s*(\d+)/.exec(message);
+  return new ContextOverflowError(message, m ? Number(m[1]) : undefined);
+}
+
 export class Ollama {
   constructor(private readonly base: () => string) {}
 
@@ -60,7 +73,8 @@ export class Ollama {
     }
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new OllamaError(body.error || `Ollama HTTP ${response.status}`);
+      const text = body.error || `Ollama HTTP ${response.status}`;
+      throw overflowOf(text) ?? new OllamaError(text);
     }
     return response;
   }
@@ -132,7 +146,9 @@ export class Ollama {
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {
-    const body: Record<string, unknown> = { model: req.model, messages: req.messages, stream: true };
+    // truncate:false — 한도를 넘는 프롬프트를 몰래 자르지 말고 오류로 알려 달라(0.12.6 이전 서버는 무시).
+    // shift는 건드리지 않는다: 일부 버전에서 프롬프트 캐시가 shift 값에 묶여 있다.
+    const body: Record<string, unknown> = { model: req.model, messages: req.messages, stream: true, truncate: false };
     if (req.tools?.length) body.tools = req.tools;
     if (req.think !== undefined) body.think = req.think;
     if (req.options) body.options = req.options;

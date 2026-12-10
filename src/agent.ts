@@ -1,10 +1,10 @@
 /** 에이전트 루프: 모델 호출 → 도구 실행(권한 확인) → 결과 전달을 답이 나올 때까지 반복한다 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ChatMessage, ChatRequest, ChatResult, Ollama, OllamaError, ToolCall } from './ollama';
-import { INSTRUCTION_FILES, Mode, SUMMARY_PROMPT, systemPrompt } from './prompt';
+import { ChatMessage, ChatRequest, ChatResult, ContextOverflowError, Ollama, OllamaError, ToolCall } from './ollama';
+import { INSTRUCTION_FILES, MEMORY_PROMPT, Mode, SUMMARY_PROMPT, systemPrompt } from './prompt';
 import { DiffLine } from './diff';
-import { FileChange, Prepared, revertChange, Todo, ToolEnv, ToolError, TOOLS, toolSchemas, toolsFor } from './tools';
+import { appendMemory, FileChange, loadMemory, MEMORY_FILE, Prepared, revertChange, Todo, ToolEnv, ToolError, TOOLS, toolSchemas, toolsFor } from './tools';
 
 export type Decision = 'allow' | 'always' | 'deny';
 
@@ -66,6 +66,10 @@ export interface AgentSettings {
   contextLimit: number;
   /** 모델이 지원하는 최대 컨텍스트(알 때만) */
   modelMaxContext?: number;
+  /** Ollama options에 그대로 더할 값(temperature 등) */
+  modelOptions?: Record<string, unknown>;
+  /** 도구를 많이 쓴 작업이 끝나면 프로젝트 메모리에 남길 사실을 모델에게 물어 저장한다 */
+  autoMemory?: boolean;
   /** Ollama num_batch */
   batch: number;
   think: boolean;
@@ -143,6 +147,8 @@ export class Agent {
   private readonly known = new Set<string>();
   private warnedShrink = false;
   private warnedSmall = false;
+  /** 세션을 시작할 때 읽은 프로젝트 메모리. 세션 중에는 바꾸지 않는다(프롬프트 앞부분이 바뀌면 처음부터 다시 계산한다). */
+  private memory: { loaded: boolean; text?: string } = { loaded: false };
   private prunedTotal = 0;
   /** 요청해 보니 지원하지 않는 것으로 확인된 "모델|기능" */
   private readonly unsupported = new Set<string>();
@@ -186,6 +192,8 @@ export class Agent {
     const maxTurns = this.settings().maxTurns;
     let lastFailure = '';
     let failures = 0;
+    let overflowRetries = 0;
+    let toolCalls = 0;
 
     for (let turn = 0; turn < maxTurns; turn++) {
       const cfg = this.settings();
@@ -197,7 +205,9 @@ export class Agent {
         mode: cfg.mode,
         hasTools: tools.length > 0,
         readOnly,
-        instructions: cfg.restricted ? undefined : await loadInstructions(cfg.roots)
+        instructions: cfg.restricted ? undefined : await loadInstructions(cfg.roots),
+        memory: cfg.restricted ? undefined : await this.projectMemory(cfg),
+        memoryFile: MEMORY_FILE
       });
       const overhead = estimateTokens(system) + estimateTokens(JSON.stringify(schemas));
       await this.fit(cfg, overhead, signal);
@@ -215,7 +225,7 @@ export class Agent {
           messages: [{ role: 'system', content: system }, ...s.messages],
           tools: schemas,
           think: cfg.caps.thinking ? cfg.think : undefined,
-          options: { num_ctx: cfg.contextLimit, num_batch: cfg.batch },
+          options: { ...cfg.modelOptions, num_ctx: cfg.contextLimit, num_batch: cfg.batch },
           keepAlive: cfg.keepAlive,
           signal,
           onThinking: (chunk) => {
@@ -230,6 +240,15 @@ export class Agent {
           }
         });
       } catch (error) {
+        if (error instanceof ContextOverflowError && !item.text.trim() && overflowRetries < 2) {
+          // 추정보다 프롬프트가 컸다. 서버가 센 토큰 수로 보정하고 줄인 뒤 다시 보낸다.
+          overflowRetries++;
+          this.host.post({ type: 'remove', id: item.id });
+          if (error.tokens) this.ratio = Math.min(3, Math.max(this.ratio, (error.tokens / Math.max(1, estimated)) * 1.05));
+          else this.ratio = Math.min(3, this.ratio * 1.3);
+          turn--;
+          continue;
+        }
         // 중지하거나 끊겼을 때 이미 받은 답은 남긴다.
         if (item.text.trim()) {
           s.messages.push({ role: 'assistant', content: item.text });
@@ -256,6 +275,9 @@ export class Agent {
       else this.host.post({ type: 'remove', id: item.id });
 
       if (!result.toolCalls.length) {
+        if (result.doneReason !== 'length' && item.text && toolCalls >= 5) {
+          await this.reflectMemory(cfg, { model: cfg.model, system, schemas }, signal);
+        }
         if (result.doneReason === 'length') {
           this.notice('모델 출력 길이 한도에 도달해 답이 잘렸습니다. "계속"이라고 보내면 이어서 씁니다.');
         } else if (!item.text) {
@@ -264,6 +286,7 @@ export class Agent {
         return;
       }
 
+      toolCalls += result.toolCalls.length;
       let declined = false;
       for (let i = 0; i < result.toolCalls.length; i++) {
         const call = result.toolCalls[i];
@@ -364,6 +387,7 @@ export class Agent {
 
     const spec = TOOLS.find((t) => t.name === name);
     if (!spec) return fail(`알 수 없는 도구입니다: ${name}. 사용할 수 있는 도구: ${TOOLS.map((t) => t.name).join(', ')}`);
+    if (spec.name === 'memory' && cfg.restricted) return fail('신뢰하지 않는 작업 폴더에서는 메모리를 저장할 수 없습니다.');
     if (spec.kind === 'edit' || spec.kind === 'exec') {
       if (cfg.mode === 'plan') return fail('계획 모드에서는 파일을 수정하거나 명령을 실행할 수 없습니다. 계획을 제시하고 멈추세요.');
       if (cfg.restricted) return fail('신뢰하지 않는 작업 폴더에서는 파일을 수정하거나 명령을 실행할 수 없습니다.');
@@ -483,6 +507,60 @@ export class Agent {
     return undefined;
   }
 
+  /**
+   * 도구를 많이 쓴 작업이 끝나면, 다음 대화에 도움이 될 사실을 모델에게 한 번 더 물어 프로젝트 메모리에 저장한다.
+   * 모델이 memory 도구를 스스로 잘 부르지 않기 때문이다. 같은 시스템 프롬프트·도구·대화 뒤에 질문만 덧붙여
+   * Ollama의 프롬프트 캐시를 그대로 쓰므로 짧은 답 하나만큼만 든다. 이 질문과 답은 대화에 남기지 않는다.
+   */
+  private async reflectMemory(
+    cfg: AgentSettings,
+    prompt: { model: string; system: string; schemas: unknown[] },
+    signal: AbortSignal
+  ): Promise<void> {
+    const root = cfg.roots[0];
+    if (cfg.autoMemory === false || cfg.restricted || !root || signal.aborted) return;
+    this.host.post({ type: 'busy', busy: true, label: '프로젝트 메모리 정리 중…' });
+    try {
+      const current = (await loadMemory(root)) ?? '(empty)';
+      const result = await this.ollama.chat({
+        model: prompt.model,
+        messages: [
+          { role: 'system', content: prompt.system },
+          ...this.session.messages,
+          { role: 'user', content: `${MEMORY_PROMPT}\n\n<current_memory>\n${current}\n</current_memory>` }
+        ],
+        tools: prompt.schemas,
+        think: cfg.caps.thinking ? false : undefined,
+        options: { ...cfg.modelOptions, num_ctx: cfg.contextLimit, num_batch: cfg.batch },
+        keepAlive: cfg.keepAlive,
+        signal
+      });
+      // 도구 목록을 같이 보내므로(캐시를 맞추려고) 모델이 memory 도구로 답하기도 한다. 그 내용도 받는다.
+      const viaTool = result.toolCalls
+        .filter((c) => c.function.name === 'memory' && (c.function.arguments?.action ?? 'add') === 'add')
+        .map((c) => String(c.function.arguments?.text ?? ''))
+        .join('\n');
+      const raw = viaTool
+        ? viaTool.split('\n').map((l) => l.trim()).filter(Boolean)
+        : result.content.split('\n').map((l) => l.trim()).filter((l) => /^[-*]\s+\S/.test(l));
+      const lines = raw
+        .map((l) => '- ' + l.replace(/^[-*]\s+/, ''))
+        .filter((l) => l.length >= 8 && l.length <= 240 && !/(password|passwd|secret|token|api[_ -]?key|비밀번호)/i.test(l))
+        .slice(0, 8);
+      if (!lines.length) return;
+      const { added } = await appendMemory(root, lines.join('\n'));
+      if (added) this.notice(`다음 대화를 위해 프로젝트 메모리(${MEMORY_FILE})에 ${added}개를 저장했습니다. /memory로 확인하고 고칠 수 있습니다.`);
+    } catch (error) {
+      if (error instanceof ToolError) this.notice(`프로젝트 메모리에 저장하지 못했습니다: ${error.message} /memory로 열어 정리해 주세요.`);
+      // 그 밖의 실패(중지, 연결 끊김)는 작업 결과와 무관하므로 조용히 넘긴다.
+    }
+  }
+
+  private async projectMemory(cfg: AgentSettings): Promise<string | undefined> {
+    if (!this.memory.loaded) this.memory = { loaded: true, text: await loadMemory(cfg.roots[0]) };
+    return this.memory.text;
+  }
+
   // ───────────────────────── 컨텍스트 관리 ─────────────────────────
 
   private used(overhead: number): number {
@@ -510,7 +588,9 @@ export class Agent {
     }
     const labels = toolCallLabels(messages);
     let pruned = 0;
-    for (let i = 0; i < keepFrom && this.used(overhead) > limit * 0.6; i++) {
+    // 지우면 그 뒤를 처음부터 다시 계산하므로(qwen3.6 같은 혼합 구조는 지운 곳이 어디든 전체를 다시 계산),
+    // 조금씩 자주 지우지 않고 한 번에 절반 아래까지 지운다.
+    for (let i = 0; i < keepFrom && this.used(overhead) > limit * 0.45; i++) {
       const m = messages[i];
       if (m.role !== 'tool' || m.content.length <= 600 || m.content.startsWith(PRUNED)) continue;
       m.content = `${PRUNED} output of ${labels.get(i) ?? m.tool_name ?? 'a tool call'} was removed to save context. Rely on the notes you wrote; re-read only the exact lines you still need.]`;
@@ -547,7 +627,7 @@ export class Agent {
     this.warnedSmall = true;
     const hint = max ? ` 이 모델은 최대 ${max.toLocaleString()}까지 지원합니다(메모리를 더 씁니다).` : '';
     this.notice(
-      `컨텍스트(${cfg.contextLimit.toLocaleString()})가 작아 앞서 읽은 파일 내용을 지우며 진행하고 있습니다. 모델이 같은 파일을 다시 읽을 수 있습니다. ` +
+      `컨텍스트(${cfg.contextLimit.toLocaleString()})를 거의 다 써서 앞서 읽은 파일 내용을 지우며 진행하고 있습니다. 모델이 같은 파일을 다시 읽을 수 있습니다. ` +
         `설정 ollamaSide.contextLength를 늘리면 줄어듭니다.${hint}`
     );
   }
@@ -590,7 +670,7 @@ export class Agent {
         { role: 'user', content: `<conversation>\n${parts.join('\n\n')}\n</conversation>\n\nSummarize the conversation above.` }
       ],
       think: cfg.caps.thinking ? false : undefined,
-      options: { num_ctx: cfg.contextLimit, num_batch: cfg.batch },
+      options: { ...cfg.modelOptions, num_ctx: cfg.contextLimit, num_batch: cfg.batch },
       keepAlive: cfg.keepAlive,
       signal
     });
@@ -606,6 +686,7 @@ export class Agent {
     if (!rest.length || rest[0].role === 'user') head.push({ role: 'assistant', content: '요약한 내용을 바탕으로 이어서 진행하겠습니다.' });
     s.messages = [...head, ...rest];
     s.usage = 0;
+    this.memory.loaded = false; // 어차피 프롬프트가 바뀌었으니 그동안 저장한 메모리를 다시 읽는다.
     this.host.post({ type: 'usage', used: Math.round(this.used(0)), limit: cfg.contextLimit, approximate: true });
     this.notice('대화가 길어져 앞부분을 요약했습니다. 세부 내용 일부는 모델이 다시 확인해야 할 수 있습니다.');
     this.host.persist();

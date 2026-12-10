@@ -28,7 +28,7 @@ const [model, mode, ws, prompt, policy] = process.argv.slice(2);
     async askPermission(id) { const d = policy === 'deny' ? 'deny' : 'allow'; log(`  [permission asked] -> ${d}`); return d; },
     setMode(m) { currentMode = m; }, persist() {}
   };
-  const settings = () => ({ model, caps, contextLimit: Number(process.env.CTX || 16384), batch: Number(process.env.BATCH || 512), think: process.env.THINK !== '0', mode: currentMode, restricted: false, maxTurns: Number(process.env.MAX_TURNS || 25), modelMaxContext: info.contextLength, timeoutSec: 60, keepAlive: '10m', roots: [ws] });
+  const settings = () => ({ model, caps, contextLimit: Number(process.env.CTX || 16384), batch: Number(process.env.BATCH || 512), think: process.env.THINK !== '0', mode: currentMode, restricted: false, maxTurns: Number(process.env.MAX_TURNS || 25), modelMaxContext: info.contextLength, modelOptions: process.env.OPTS ? JSON.parse(process.env.OPTS) : undefined, timeoutSec: 60, keepAlive: '10m', roots: [ws] });
   const agent = new Agent(ollama, host, settings, newSession());
   const t0 = Date.now();
   for (const p of prompt.split('|||')) { log('USER: ' + p); await agent.run({ display: p, prompt: p, chips: [] }, new AbortController().signal); }
