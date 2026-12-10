@@ -144,6 +144,27 @@ async function exists(abs: string): Promise<boolean> {
   }
 }
 
+/** 없는 경로를 찾을 때, 실제로 있는 가장 가까운 상위 폴더의 내용을 알려 준다. */
+async function nearby(abs: string): Promise<string> {
+  let dir = path.dirname(abs);
+  for (let i = 0; i < 6; i++) {
+    try {
+      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      const names = entries
+        .filter((e) => e.name !== '.git' && e.name !== 'node_modules')
+        .map((e) => (e.isDirectory() ? e.name + '/' : e.name))
+        .sort();
+      const shown = names.slice(0, 40).join(', ') + (names.length > 40 ? ` 외 ${names.length - 40}개` : '');
+      return `\n실제로 있는 가장 가까운 폴더 ${dir}의 내용: ${shown || '(비어 있음)'}`;
+    } catch {
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  return '';
+}
+
 /** 편집기에 열려 있으면 저장 전 내용까지 포함해 읽는다. */
 export async function readText(abs: string): Promise<string> {
   const open = openDocument(abs);
@@ -152,7 +173,7 @@ export async function readText(abs: string): Promise<string> {
   try {
     stat = await fs.promises.stat(abs);
   } catch {
-    throw new ToolError(`파일이 없습니다: ${abs}`);
+    throw new ToolError(`파일이 없습니다: ${abs}${await nearby(abs)}`);
   }
   if (stat.isDirectory()) throw new ToolError('디렉터리입니다. list_dir을 사용하세요.');
   if (stat.size > MAX_FILE_BYTES) throw new ToolError('파일이 2MB보다 큽니다. grep으로 필요한 부분을 찾으세요.');
@@ -449,8 +470,11 @@ const listDir: ToolSpec = {
         let entries: fs.Dirent[];
         try {
           entries = await fs.promises.readdir(target.abs, { withFileTypes: true });
-        } catch {
-          throw new ToolError(`디렉터리를 읽을 수 없습니다: ${target.rel}`);
+        } catch (error) {
+          const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+          throw new ToolError(
+            missing ? `폴더가 없습니다: ${target.rel}${await nearby(target.abs)}` : `디렉터리를 읽을 수 없습니다: ${target.rel}`
+          );
         }
         const names = entries
           .map((e) => (e.isDirectory() ? e.name + '/' : e.name))

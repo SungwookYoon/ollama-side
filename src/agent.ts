@@ -64,6 +64,8 @@ export interface AgentSettings {
   model: string;
   caps: { tools: boolean; thinking: boolean };
   contextLimit: number;
+  /** 모델이 지원하는 최대 컨텍스트(알 때만) */
+  modelMaxContext?: number;
   /** Ollama num_batch */
   batch: number;
   think: boolean;
@@ -140,6 +142,8 @@ export class Agent {
   private readonly allowedCommands = new Set<string>();
   private readonly known = new Set<string>();
   private warnedShrink = false;
+  private warnedSmall = false;
+  private prunedTotal = 0;
   /** 요청해 보니 지원하지 않는 것으로 확인된 "모델|기능" */
   private readonly unsupported = new Set<string>();
   /** 다음 요청 앞에 붙여 모델에게 알릴 내용 */
@@ -370,7 +374,7 @@ export class Agent {
       signal,
       timeoutSec: cfg.timeoutSec,
       onOutput: (chunk) => this.host.post({ type: 'toolOutput', id: item.id, chunk }),
-      maxOutputChars: Math.max(1500, Math.floor(cfg.contextLimit * 0.25 * 2.6)),
+      maxOutputChars: Math.max(1500, Math.floor(cfg.contextLimit * 0.2 * 2.6)),
       known: this.known
     };
     let prepared: Prepared;
@@ -485,16 +489,38 @@ export class Agent {
     return (overhead + this.session.messages.reduce((sum, m) => sum + messageTokens(m), 0)) * this.ratio;
   }
 
-  /** 요청 전에 컨텍스트 한도를 넘지 않게 한다: 오래된 도구 출력을 줄이고, 부족하면 대화를 요약한다. */
+  /**
+   * 요청 전에 컨텍스트 한도를 넘지 않게 한다.
+   * 1) 오래된 도구 출력부터 하나씩 지우되, 무엇을 지웠는지는 남긴다(모델 호출 없음).
+   * 2) 그래도 넘치면 대화를 요약한다.
+   * 3) 그래도 넘치면 가장 긴 메시지의 가운데를 줄인다.
+   * 도구 출력을 한꺼번에 지우거나 곧바로 요약하면 같은 파일을 다시 읽고 요약을 되풀이하게 된다.
+   */
   private async fit(cfg: AgentSettings, overhead: number, signal: AbortSignal): Promise<void> {
     const limit = cfg.contextLimit;
     if (this.used(overhead) < limit * 0.75) return;
     const messages = this.session.messages;
-    for (let i = 0; i < messages.length - 6; i++) {
-      const m = messages[i];
-      if (m.role === 'tool' && m.content.length > 1500) m.content = m.content.slice(0, 700) + '\n… (오래된 도구 출력 생략)';
+    // 마지막 도구 왕복(아직 모델이 보지 못한 결과)은 남긴다.
+    let keepFrom = messages.length;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'assistant') {
+        keepFrom = i;
+        break;
+      }
     }
-    if (this.used(overhead) < limit * 0.65) return;
+    const labels = toolCallLabels(messages);
+    let pruned = 0;
+    for (let i = 0; i < keepFrom && this.used(overhead) > limit * 0.6; i++) {
+      const m = messages[i];
+      if (m.role !== 'tool' || m.content.length <= 600 || m.content.startsWith(PRUNED)) continue;
+      m.content = `${PRUNED} output of ${labels.get(i) ?? m.tool_name ?? 'a tool call'} was removed to save context. Rely on the notes you wrote; re-read only the exact lines you still need.]`;
+      pruned++;
+    }
+    if (pruned) this.prunedTotal += pruned;
+    if (this.used(overhead) < limit * 0.85) {
+      if (pruned) this.suggestLargerContext(cfg);
+      return;
+    }
     await this.compact(signal, false);
 
     // 요약으로도 맞지 않으면(큰 첨부나 도구 출력 하나가 한도를 넘는 경우) 가장 긴 메시지부터 줄인다.
@@ -511,6 +537,19 @@ export class Agent {
       this.warnedShrink = true;
       this.notice('내용이 컨텍스트 길이를 넘어 긴 첨부나 도구 출력의 가운데를 줄였습니다. 설정의 contextLength를 늘리면 더 많이 담을 수 있습니다.');
     }
+  }
+
+  /** 오래된 도구 출력을 여러 번 지워야 할 만큼 컨텍스트가 작으면 한 번 알린다. */
+  private suggestLargerContext(cfg: AgentSettings): void {
+    if (this.warnedSmall || this.prunedTotal < 6) return;
+    const max = cfg.modelMaxContext;
+    if (max && max <= cfg.contextLimit) return;
+    this.warnedSmall = true;
+    const hint = max ? ` 이 모델은 최대 ${max.toLocaleString()}까지 지원합니다(메모리를 더 씁니다).` : '';
+    this.notice(
+      `컨텍스트(${cfg.contextLimit.toLocaleString()})가 작아 앞서 읽은 파일 내용을 지우며 진행하고 있습니다. 모델이 같은 파일을 다시 읽을 수 있습니다. ` +
+        `설정 ollamaSide.contextLength를 늘리면 줄어듭니다.${hint}`
+    );
   }
 
   /** 대화를 요약으로 바꿔 컨텍스트를 확보한다. manual이면 전체를, 아니면 진행 중인 부분을 남기고 요약한다. */
@@ -572,6 +611,21 @@ export class Agent {
     this.host.persist();
     return true;
   }
+}
+
+const PRUNED = '[Context note:';
+
+/** 도구 결과 메시지 위치 → 그 결과를 낸 호출 설명 */
+function toolCallLabels(messages: ChatMessage[]): Map<number, string> {
+  const labels = new Map<number, string>();
+  for (let i = 0; i < messages.length; i++) {
+    const calls = messages[i].tool_calls;
+    if (messages[i].role !== 'assistant' || !calls?.length) continue;
+    for (let k = 0, j = i + 1; k < calls.length && j < messages.length && messages[j].role === 'tool'; k++, j++) {
+      labels.set(j, `${calls[k].function.name} ${clip(JSON.stringify(calls[k].function.arguments), 200)}`);
+    }
+  }
+  return labels;
 }
 
 function toolMessage(call: ToolCall, content: string): ChatMessage {

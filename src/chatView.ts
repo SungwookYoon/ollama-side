@@ -149,6 +149,7 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
       model: this.model,
       caps: { tools: info?.tools ?? true, thinking: info?.thinking ?? false },
       contextLimit: this.contextLimit(),
+      modelMaxContext: info?.contextLength,
       batch: c.batchSize,
       think: this.thinking,
       mode: this.mode,

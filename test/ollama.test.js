@@ -2,7 +2,7 @@
 const http=require('node:http'); const assert=require('node:assert'); const Module=require('node:module'); const path=require('node:path');
 const stub=path.join(__dirname,'vscode-stub.js');const o=Module._resolveFilename;Module._resolveFilename=function(r,...a){return r==='vscode'?stub:o.call(this,r,...a)};
 const OUT=path.join(__dirname,'..','out')+path.sep; const {Ollama}=require(OUT+'ollama.js'); const {Agent,newSession}=require(OUT+'agent.js');
-let mode='ok'; const seen=[];
+let mode='ok'; const seen=[]; const reads={requests:[],summaries:0};
 const server=http.createServer((req,res)=>{ let body=''; req.on('data',c=>body+=c); req.on('end',async()=>{ const b=body?JSON.parse(body):{}; seen.push({url:req.url,tools:!!b.tools,think:b.think});
   const line=o=>res.write(JSON.stringify(o)+'\n'); const wait=ms=>new Promise(r=>setTimeout(r,ms));
   if (req.url==='/api/pull') { res.writeHead(200); line({status:'pulling manifest'}); for (const c of [10,55,100]) { line({status:'pulling abc',digest:'sha256:abc',total:1000,completed:c*10}); await wait(20); }
@@ -11,6 +11,13 @@ const server=http.createServer((req,res)=>{ let body=''; req.on('data',c=>body+=
     if (b.tools && mode==='notools') { res.writeHead(400,{'content-type':'application/json'}); return res.end(JSON.stringify({error:'registry.ollama.ai/library/x:latest does not support tools'})); }
     if (b.think!==undefined && mode==='nothink') { res.writeHead(400,{'content-type':'application/json'}); return res.end(JSON.stringify({error:'"x" does not support thinking'})); }
     res.writeHead(200);
+    if (mode==='reads') {
+      // 큰 파일을 여러 번 읽는 모델: 8번 읽은 뒤 답한다. 요약 요청이 오면 센다.
+      if (String(b.messages[0].content).startsWith('You are compacting')) { reads.summaries++; line({message:{role:'assistant',content:'요약'},done:true,done_reason:'stop'}); return res.end(); }
+      reads.requests.push(b.messages); const n=b.messages.filter(m=>m.role==='tool').length;
+      if (n<8) line({message:{role:'assistant',content:'',tool_calls:[{function:{name:'read_file',arguments:{path:'big.txt',offset:1+n*300,limit:300}}}]},done:true,done_reason:'stop'});
+      else line({message:{role:'assistant',content:'다 읽었습니다'},done:true,done_reason:'stop'});
+      return res.end(); }
     if (mode==='cut') { line({message:{role:'assistant',content:'부분 '},done:false}); return res.end(); }
     if (mode==='midstream') { line({message:{role:'assistant',content:'부분 '},done:false}); line({error:'model runner has unexpectedly stopped'}); return res.end(); }
     if (mode==='slow') { line({message:{role:'assistant',content:'천천히 '},done:false}); await wait(3000); }
@@ -31,5 +38,17 @@ const server=http.createServer((req,res)=>{ let body=''; req.on('data',c=>body+=
   mode='slow'; a=mk({tools:false,thinking:false}); const ac=new AbortController(); setTimeout(()=>ac.abort(),400); const t0=Date.now(); await a.agent.run({display:'hi',prompt:'hi',chips:[]},ac.signal);
   assert.ok(Date.now()-t0<2000); assert.equal(a.agent.session.messages.at(-1).content,'천천히 '); assert.ok(a.posts.some(m=>m.type==='item'&&m.item.kind==='notice'&&m.item.text==='중지했습니다.')); assert.ok(a.posts.some(m=>m.type==='final'&&m.item.text.startsWith('천천히'))); console.log('ok stop keeps partial answer');
   mode='midstream'; a=mk({tools:false,thinking:false}); await a.agent.run({display:'hi',prompt:'hi',chips:[]},sig()); assert.ok(a.posts.some(m=>m.type==='item'&&m.item.kind==='notice'&&m.item.level==='error'&&/unexpectedly stopped/.test(m.item.text))); console.log('ok model crash shown as error notice');
+  { const fs=require('node:fs'); const os=require('node:os'); const ws=fs.mkdtempSync(path.join(os.tmpdir(),'os-ctx-'));
+    fs.writeFileSync(path.join(ws,'big.txt'),Array.from({length:3000},(_,i)=>`line ${i+1} lorem ipsum dolor sit amet consectetur adipiscing`).join('\n'));
+    mode='reads'; const posts=[]; const agent=new Agent(ollama,{post:m=>posts.push(JSON.parse(JSON.stringify(m))),askPermission:async()=>'allow',setMode(){},persist(){}},()=>({model:'x',caps:{tools:true,thinking:false},contextLimit:8192,modelMaxContext:262144,batch:512,think:false,mode:'ask',restricted:false,maxTurns:20,timeoutSec:5,keepAlive:'1m',roots:[ws]}),newSession());
+    await agent.run({display:'read',prompt:'read big.txt',chips:[]},sig());
+    assert.equal(reads.summaries,0,'no summary call while old tool outputs can be removed');
+    const last=reads.requests.at(-1); const tools=last.filter(m=>m.role==='tool');
+    assert.equal(tools.length,8); assert.ok(tools.at(-1).content.includes('line 2101'),'newest output intact');
+    const stubs=tools.filter(m=>m.content.startsWith('[Context note:')); assert.ok(stubs.length>=3 && stubs.length<8,'some, not all, outputs removed: '+stubs.length);
+    assert.match(stubs[0].content,/read_file \{"path":"big\.txt","offset":1,/); assert.ok(!tools.slice(0,stubs.length).some(m=>!m.content.startsWith('[Context note:')),'oldest removed first');
+    for (const req of reads.requests) { const chars=req.reduce((n,m)=>n+String(m.content).length,0); assert.ok(chars/2.8<8192,'request fits the context: '+chars); }
+    assert.ok(posts.some(m=>m.type==='item'&&m.item.kind==='notice'&&/contextLength를 늘리면[^]*262,144/.test(m.item.text)),'suggests a larger context once');
+    assert.equal(agent.session.messages.at(-1).content,'다 읽었습니다'); fs.rmSync(ws,{recursive:true,force:true}); console.log('ok old tool outputs removed oldest-first with a note, no summary thrash'); }
   server.close();
 });

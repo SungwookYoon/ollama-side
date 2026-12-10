@@ -2,7 +2,7 @@
   "name": "ollama-side",
   "displayName": "Ollama Side",
   "description": "로컬 Ollama 모델(qwen3.6 등)로 코딩과 글쓰기를 돕는 사이드바 에이전트 — 파일 읽기·편집, 명령 실행, 권한 확인",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "gdiaxhub",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
