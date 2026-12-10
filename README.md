@@ -78,7 +78,7 @@ VS Code 오른쪽 보조 사이드바에서 동작하는 로컬 코딩·글쓰�
 | `ollamaSide.apiBase` | `http://127.0.0.1:11434` | Ollama 서버 주소 |
 | `ollamaSide.model` | `qwen3.6:35b` | 기본 모델. 패널에서 다른 모델을 고르면 그 선택이 우선합니다. |
 | `ollamaSide.contextLength` | `32768` | 요청마다 전달하는 컨텍스트 길이(num_ctx). 크게 잡을수록 메모리를 더 씁니다. 여러 파일을 읽는 코드 분석에는 32k가 작습니다. qwen3.6:35b처럼 일부 층만 어텐션을 쓰는 모델은 131072로 올려도 메모리가 거의 늘지 않습니다. |
-| `ollamaSide.batchSize` | `512` | 프롬프트 처리 배치 크기(num_batch). 긴 요청에서 `CUDA error`가 나면 256으로 낮춥니다. |
+| `ollamaSide.batchSize` | `512` | 프롬프트 처리 배치 크기(num_batch). 긴 요청에서 `CUDA error`가 나면 256으로 낮춥니다. DGX Spark(GB10)에서 Ollama 0.32.3은 1024 이상에서 qwen3.6이 CUDA 오류를 냈습니다. 0.40.21에서는 2048까지 문제가 없었고, 512보다 프롬프트 처리가 10~25% 빨랐습니다. |
 | `ollamaSide.autoMemory` | `true` | 도구를 많이 쓴 작업이 끝나면 다음 대화에 도움이 될 사실을 프로젝트 메모리에 자동 저장 |
 | `ollamaSide.modelOptions` | `{}` | Ollama `options`에 더할 값. 비워 두면 모델 기본값을 씁니다. qwen3.6 공식 정밀 코딩 권장값은 `{"temperature": 0.6, "presence_penalty": 0}`입니다. |
 | `ollamaSide.thinking` | `true` | 생각을 지원하는 모델에서 추론 과정 사용 |
