@@ -61,6 +61,10 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
   private fileCache?: { at: number; files: string[] };
   private saveTimer?: NodeJS.Timeout;
 
+  openSettings(): void {
+    void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${this.context.extension.id}`);
+  }
+
   constructor(private readonly context: vscode.ExtensionContext) {
     this.store = new SessionStore(context.workspaceState);
     const saved = context.workspaceState.get<string>('ollamaSide.mode');
@@ -423,7 +427,7 @@ export class ChatView implements vscode.WebviewViewProvider, AgentHost {
       case 'model':
         return this.selectModel();
       case 'settings':
-        return void vscode.commands.executeCommand('workbench.action.openSettings', '@ext:ollama-side-local.ollama-side');
+        return this.openSettings();
       case 'compact': {
         if (this.active || !this.model) return;
         const controller = new AbortController();

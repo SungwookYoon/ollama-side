@@ -9,9 +9,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('ollamaSide.newChat', () => chat.newChat()),
     vscode.commands.registerCommand('ollamaSide.history', () => chat.showHistory()),
     vscode.commands.registerCommand('ollamaSide.selectModel', () => chat.selectModel()),
-    vscode.commands.registerCommand('ollamaSide.settings', () =>
-      vscode.commands.executeCommand('workbench.action.openSettings', '@ext:ollama-side-local.ollama-side')
-    ),
+    vscode.commands.registerCommand('ollamaSide.settings', () => chat.openSettings()),
     vscode.commands.registerCommand('ollamaSide.stop', () => chat.stop()),
     vscode.commands.registerCommand('ollamaSide.addSelection', () => chat.addSelection()),
     vscode.commands.registerCommand('ollamaSide.explainSelection', () => chat.quick('explain')),
